@@ -1,8 +1,10 @@
-"""Daily prices published by the U.S. Energy Information Administration (EIA), from its Excel files.
+"""Series published by the U.S. Energy Information Administration (EIA), from its Excel files.
 
-Two kinds of series:
-- spot prices (WTI, Brent, heating oil, jet fuel, Henry Hub), still updated every week;
-- NYMEX futures "contract 1 to 4" (1 = nearest delivery month), an archive that stops on 5 April 2024.
+Three kinds of series:
+- daily spot prices (WTI, Brent, heating oil, jet fuel, Henry Hub), still updated every week;
+- daily NYMEX futures "contract 1 to 4" (1 = nearest delivery month), an archive that stops on 5 April 2024;
+- weekly U.S. inventories (crude oil, Cushing, strategic reserve, gasoline, distillates, jet fuel,
+  natural gas in underground storage), published every Wednesday (Thursday for natural gas).
 
 The contract 1 to 4 series follow a published rule (contract 1 is the earliest delivery month still
 trading), so unlike a Yahoo continuous series they have no unknown roll date and no survivorship bias.
@@ -24,8 +26,8 @@ class EiaSeries:
     id: str  # EIA source key, as written in the file
     file: str  # path of the Excel file under BASE_URL
     market: str  # our instrument id
-    kind: str  # "spot" or "future"
-    contract: int | None  # 1 to 4 for futures, None for spot
+    kind: str  # "spot", "future" or "stock"
+    contract: int | None  # 1 to 4 for futures, None otherwise
     unit: str
     name: str
 
@@ -33,6 +35,9 @@ class EiaSeries:
 PETROLEUM_SPOT = "pet/xls/PET_PRI_SPT_S1_D.xls"
 PETROLEUM_FUTURES = "pet/xls/PET_PRI_FUT_S1_D.xls"
 NATURAL_GAS = "ng/xls/NG_PRI_FUT_S1_D.xls"
+PETROLEUM_STOCKS = "pet/xls/PET_STOC_WSTK_DCU_NUS_W.xls"
+CRUDE_STOCKS_BY_AREA = "pet/xls/PET_STOC_WSTK_A_EPC0_SAX_MBBL_W.xls"
+GAS_STORAGE = "ng/xls/NG_STOR_WKLY_S1_W.xls"
 
 EIA_SERIES = [
     EiaSeries("RWTC", PETROLEUM_SPOT, "wti", "spot", None, "USD/bbl", "WTI spot, Cushing, Oklahoma"),
@@ -56,6 +61,20 @@ EIA_SERIES = [
                   f"Henry Hub natural gas future, contract {n}")
         for n in range(1, 5)
     ],
+    # Weekly inventories, end of the week (Friday), in the units the EIA publishes.
+    EiaSeries("WCESTUS1", PETROLEUM_STOCKS, "crude_oil", "stock", None, "thousand bbl",
+              "U.S. commercial crude oil stocks (excluding the strategic reserve)"),
+    EiaSeries("WCSSTUS1", PETROLEUM_STOCKS, "crude_oil_spr", "stock", None, "thousand bbl",
+              "U.S. Strategic Petroleum Reserve"),
+    EiaSeries("W_EPC0_SAX_YCUOK_MBBL", CRUDE_STOCKS_BY_AREA, "crude_oil_cushing", "stock", None, "thousand bbl",
+              "Crude oil stocks at Cushing, Oklahoma (WTI delivery point)"),
+    EiaSeries("WGTSTUS1", PETROLEUM_STOCKS, "gasoline", "stock", None, "thousand bbl", "U.S. total gasoline stocks"),
+    EiaSeries("WDISTUS1", PETROLEUM_STOCKS, "distillates", "stock", None, "thousand bbl",
+              "U.S. distillate fuel oil stocks (diesel, heating oil)"),
+    EiaSeries("WKJSTUS1", PETROLEUM_STOCKS, "jet_fuel", "stock", None, "thousand bbl",
+              "U.S. kerosene-type jet fuel stocks"),
+    EiaSeries("NW2_EPG0_SWO_R48_BCF", GAS_STORAGE, "henry_hub", "stock", None, "Bcf",
+              "Natural gas in underground storage, lower 48 states"),
 ]
 
 EIA_COLUMNS = ["series_id", "date", "value"]

@@ -1,8 +1,8 @@
 """DuckDB storage for daily market prices.
 
 Tables: `prices` (continuous front month series, one row per instrument and date), `futures_prices`
-(every contract month), `eia_prices` (EIA spot and contract 1 to 4 series), `rates` (FRED and ECB
-interest rates). Writes are idempotent:
+(every contract month), `eia_prices` (EIA spot and contract 1 to 4 series), `eia_stocks` (weekly
+inventories), `rates` (FRED and ECB interest rates), `cot_positions` (CFTC positions). Writes are idempotent:
 loading the same day twice replaces the row instead of duplicating it, so the daily jobs can safely
 re-download the last few days.
 """
@@ -14,6 +14,7 @@ import duckdb
 import pandas as pd
 
 from commodity_desk.instruments import INSTRUMENTS
+from commodity_desk.sources.cftc import COT_COLUMNS
 from commodity_desk.sources.eia import EIA_SERIES
 from commodity_desk.sources.rates import RATE_SERIES
 
@@ -59,14 +60,30 @@ CREATE TABLE IF NOT EXISTS futures_prices (
     PRIMARY KEY (instrument, contract_month, date)
 );
 
--- EIA series: what each source key is (spot or contract N of a market), then its daily values.
+-- EIA series: what each source key is (spot, contract N, or weekly stock), then its values.
 CREATE TABLE IF NOT EXISTS eia_series (
     id       VARCHAR PRIMARY KEY,
     market   VARCHAR NOT NULL,
-    kind     VARCHAR NOT NULL,  -- 'spot' or 'future'
-    contract INTEGER,           -- 1 = nearest delivery month, up to 4; NULL for spot
+    kind     VARCHAR NOT NULL,  -- 'spot', 'future' or 'stock'
+    contract INTEGER,           -- 1 = nearest delivery month, up to 4; NULL otherwise
     unit     VARCHAR NOT NULL,
     name     VARCHAR NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS eia_prices (  -- spot and futures prices, daily
+    series_id   VARCHAR   NOT NULL,
+    date        DATE      NOT NULL,
+    value       DOUBLE    NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (series_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS eia_stocks (  -- inventories, weekly (date = end of the week)
+    series_id   VARCHAR   NOT NULL,
+    date        DATE      NOT NULL,
+    value       DOUBLE    NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (series_id, date)
 );
 
 -- Interest rates (FRED, ECB), in percent per year as published.
@@ -86,12 +103,26 @@ CREATE TABLE IF NOT EXISTS rates (
     PRIMARY KEY (series_id, date)
 );
 
-CREATE TABLE IF NOT EXISTS eia_prices (
-    series_id   VARCHAR   NOT NULL,
-    date        DATE      NOT NULL,
-    value       DOUBLE    NOT NULL,
-    ingested_at TIMESTAMP NOT NULL,
-    PRIMARY KEY (series_id, date)
+-- CFTC Commitments of Traders, disaggregated futures only: positions on Tuesday, in contracts.
+CREATE TABLE IF NOT EXISTS cot_positions (
+    market               VARCHAR NOT NULL,
+    report_date          DATE    NOT NULL,
+    open_interest        DOUBLE,
+    producer_long        DOUBLE,
+    producer_short       DOUBLE,
+    swap_long            DOUBLE,
+    swap_short           DOUBLE,
+    swap_spread          DOUBLE,
+    managed_money_long   DOUBLE,
+    managed_money_short  DOUBLE,
+    managed_money_spread DOUBLE,
+    other_long           DOUBLE,
+    other_short          DOUBLE,
+    other_spread         DOUBLE,
+    nonreportable_long   DOUBLE,
+    nonreportable_short  DOUBLE,
+    ingested_at          TIMESTAMP NOT NULL,
+    PRIMARY KEY (market, report_date)
 );
 """
 
@@ -176,6 +207,25 @@ def upsert_eia(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
 def upsert_rates(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
     """Insert interest rate values, replacing any existing row with the same (series_id, date)."""
     return _upsert_values(con, "rates", values)
+
+
+def upsert_eia_stocks(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
+    """Insert weekly EIA inventories, replacing any existing row with the same (series_id, date)."""
+    return _upsert_values(con, "eia_stocks", values)
+
+
+def upsert_cot(con: duckdb.DuckDBPyConnection, positions: pd.DataFrame) -> int:
+    """Insert COT rows, replacing any existing row with the same (market, report_date)."""
+    if positions.empty:
+        return 0
+    new_positions = positions[COT_COLUMNS].assign(ingested_at=pd.Timestamp.now(tz="UTC").tz_localize(None))
+    con.register("new_positions", new_positions)
+    try:
+        columns = ", ".join([*COT_COLUMNS, "ingested_at"])
+        con.execute(f"INSERT OR REPLACE INTO cot_positions SELECT {columns} FROM new_positions")
+    finally:
+        con.unregister("new_positions")
+    return len(new_positions)
 
 
 def last_date(con: duckdb.DuckDBPyConnection, instrument_id: str, table: str = "prices"):
