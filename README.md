@@ -27,6 +27,9 @@ uv run python scripts/update_prices.py   # front month prices since 2015, then t
 uv run python scripts/update_curves.py   # every listed contract month (forward curves)
 uv run python scripts/update_eia.py      # EIA spot prices and the contract 1 to 4 archive
 uv run python scripts/check_quality.py   # flags suspicious rows, never deletes them
+
+uv run python scripts/snapshot_curves.py --out <folder>     # daily curve files, used by the scheduled job
+uv run python scripts/import_snapshots.py --folder <folder> # load those files into the local database
 ```
 
 The database is a local DuckDB file, `data/market.duckdb`, created on the first run and not committed.
@@ -39,14 +42,16 @@ What works:
 - **Forward curves** (`futures_prices` table): every contract month Yahoo lists for Brent, WTI, heating oil, Henry Hub, aluminium, copper and gold, one row per contract and day.
 - **EIA series** (`eia_prices` table): spot prices for WTI, Brent, heating oil, U.S. Gulf Coast jet fuel and Henry Hub (still published weekly), and the NYMEX contract 1 to 4 archive for WTI, heating oil and Henry Hub (1980s to 5 April 2024).
 - **Quality checks**: OHLC consistency, non-positive prices, and abnormal moves measured as returns divided by the previous day's EWMA volatility (RiskMetrics, lambda 0.94, robust cap), with a next-day reversal hint.
-- Tests with pytest, no network needed.
+- **Scheduled collection**: forward curves are lost once a contract expires, so they must be saved every day. A GitHub Actions workflow in a separate private repository runs `snapshot_curves.py` every weekday evening and commits one CSV file per trading day; `import_snapshots.py` loads those files into the local database. The data repository is private because market data from Yahoo must not be redistributed.
+- Tests with pytest, no network needed, run by GitHub Actions on every push (`.github/workflows/tests.yml`).
 
 Limits, stated plainly:
 
 - Yahoo drops expired contracts. Curve history loaded before the first daily run only contains contracts still listed today (survivorship bias): complete curves start on the first collection day, and only exist for days the script actually ran.
 - Yahoo's continuous series switch contracts on dates Yahoo chooses, which creates artificial jumps. On 2015 to April 2024 the WTI, heating oil and Henry Hub series match the EIA contract 1 every day, so for those markets the roll happens at expiry; Brent was seen switching before expiry.
 - Yahoo lists no individual TTF contracts, so there is no TTF curve.
-- Not done yet: interest rates (FRED, ECB), CFTC positioning, ENTSO-E power prices, automatic scheduling.
+- Cloud servers are sometimes rate limited by Yahoo; a failed scheduled run is reported by GitHub, and the next run re-downloads the last 7 days.
+- Not done yet: interest rates (FRED, ECB), CFTC positioning, ENTSO-E power prices.
 
 To add API keys later, copy `.env.example` to `.env` and fill it in. `.env` is ignored by git.
 
