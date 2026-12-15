@@ -7,12 +7,12 @@ Work in progress. A small, personal project that reproduces part of the daily wo
 | # | Module | Content | Status |
 |---|--------|---------|--------|
 | 0 | Setup | Python environment, repository structure, first Brent price download | Done |
-| 1 | Data pipeline | Daily collection of energy, metals, FX and rates prices from free public sources (yfinance, EIA, ENTSO-E, CFTC COT, ECB, FRED), SQL storage, data quality checks, scheduling with GitHub Actions | In progress |
+| 1 | Data pipeline | Daily collection of energy, metals, FX and rates prices from free public sources (yfinance, EIA, ENTSO-E, CFTC COT, ECB, FRED), SQL storage, data quality checks, scheduling with GitHub Actions | Done, except ENTSO-E power prices |
 | 2 | Market analytics | Forward curve (contango, backwardation), historical and implied volatility, gas and power seasonality, correlations, speculative positioning | Planned |
 | 3 | Corporate hedging simulator | Airline (jet fuel), brewer (aluminium), industrial (gas). Compares no hedge, forward, swap, call and collar. Black 76 pricing, Monte Carlo of the hedged result, VaR, pytest checks against reference values | Planned |
 | 4 | AI automation | LLM agent with tool calls that writes a one page weekly market note in PDF, RAG with citations, evaluation that checks every quoted figure against the database | Planned |
 
-Module 0 works and module 1 is partly done (see below). This README describes each part once it works, together with its limits.
+Modules 0 and 1 work (see below); European power prices from ENTSO-E are still missing from module 1. This README describes each part once it works, together with its limits.
 
 ## Setup
 
@@ -36,7 +36,7 @@ uv run python scripts/import_snapshots.py --folder <folder> # load those files i
 
 The database is a local DuckDB file, `data/market.duckdb`, created on the first run and not committed.
 
-## Module 1 so far
+## Module 1: data pipeline
 
 What works:
 
@@ -56,8 +56,9 @@ Limits, stated plainly:
 - Yahoo's continuous series switch contracts on dates Yahoo chooses, which creates artificial jumps. On 2015 to April 2024 the WTI, heating oil and Henry Hub series match the EIA contract 1 every day, so for those markets the roll happens at expiry; Brent was seen switching before expiry.
 - Yahoo lists no individual TTF contracts, so there is no TTF curve.
 - Cloud servers are sometimes rate limited by Yahoo; a failed scheduled run is reported by GitHub, and the next run re-downloads the last 7 days.
-- The CFTC report covers U.S. exchanges only. The main Brent market is ICE Futures Europe, which publishes its own report (not loaded); the CFTC Brent series is the smaller NYMEX contract. Positions are those of Tuesday, published on Friday.
-- Not done yet: ENTSO-E power prices.
+- The CFTC report covers U.S. exchanges only. The main Brent market is ICE Futures Europe, which publishes its own report (not loaded: its website terms exclude automated collection); the CFTC Brent series is the smaller NYMEX contract. Positions are those of Tuesday, published on Friday.
+- European power prices (ENTSO-E) are not loaded yet.
+- A summary of the approach, results and limits is in `docs/interview-notes.md`.
 
 To add API keys later, copy `.env.example` to `.env` and fill it in. `.env` is ignored by git.
 
