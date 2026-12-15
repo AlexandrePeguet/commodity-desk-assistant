@@ -1,7 +1,8 @@
 """DuckDB storage for daily market prices.
 
 Tables: `prices` (continuous front month series, one row per instrument and date), `futures_prices`
-(every contract month), `eia_prices` (EIA spot and contract 1 to 4 series). Writes are idempotent:
+(every contract month), `eia_prices` (EIA spot and contract 1 to 4 series), `rates` (FRED and ECB
+interest rates). Writes are idempotent:
 loading the same day twice replaces the row instead of duplicating it, so the daily jobs can safely
 re-download the last few days.
 """
@@ -14,6 +15,7 @@ import pandas as pd
 
 from commodity_desk.instruments import INSTRUMENTS
 from commodity_desk.sources.eia import EIA_SERIES
+from commodity_desk.sources.rates import RATE_SERIES
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market.duckdb"
 
@@ -65,6 +67,23 @@ CREATE TABLE IF NOT EXISTS eia_series (
     contract INTEGER,           -- 1 = nearest delivery month, up to 4; NULL for spot
     unit     VARCHAR NOT NULL,
     name     VARCHAR NOT NULL
+);
+
+-- Interest rates (FRED, ECB), in percent per year as published.
+CREATE TABLE IF NOT EXISTS rate_series (
+    id       VARCHAR PRIMARY KEY,
+    source   VARCHAR NOT NULL,  -- 'fred' or 'ecb'
+    currency VARCHAR NOT NULL,
+    tenor    VARCHAR NOT NULL,  -- 'overnight', '3M', '1Y', '10Y' or 'policy'
+    name     VARCHAR NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rates (
+    series_id   VARCHAR   NOT NULL,
+    date        DATE      NOT NULL,
+    value       DOUBLE    NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (series_id, date)
 );
 
 CREATE TABLE IF NOT EXISTS eia_prices (
@@ -128,8 +147,14 @@ def sync_eia_series(con: duckdb.DuckDBPyConnection) -> None:
     con.executemany("INSERT OR REPLACE INTO eia_series VALUES (?, ?, ?, ?, ?, ?)", rows)
 
 
-def upsert_eia(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
-    """Insert EIA values, replacing any existing row with the same (series_id, date). Returns the row count."""
+def sync_rate_series(con: duckdb.DuckDBPyConnection) -> None:
+    """Copy the interest rate series catalog from the code into the database."""
+    rows = [(s.id, s.source, s.currency, s.tenor, s.name) for s in RATE_SERIES]
+    con.executemany("INSERT OR REPLACE INTO rate_series VALUES (?, ?, ?, ?, ?)", rows)
+
+
+def _upsert_values(con: duckdb.DuckDBPyConnection, table: str, values: pd.DataFrame) -> int:
+    """Insert (series_id, date, value) rows into `table`, replacing rows with the same key."""
     if values.empty:
         return 0
     new_values = values[["series_id", "date", "value"]].assign(
@@ -137,10 +162,20 @@ def upsert_eia(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
     )
     con.register("new_values", new_values)
     try:
-        con.execute("INSERT OR REPLACE INTO eia_prices SELECT series_id, date, value, ingested_at FROM new_values")
+        con.execute(f"INSERT OR REPLACE INTO {table} SELECT series_id, date, value, ingested_at FROM new_values")
     finally:
         con.unregister("new_values")
     return len(new_values)
+
+
+def upsert_eia(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
+    """Insert EIA values, replacing any existing row with the same (series_id, date). Returns the row count."""
+    return _upsert_values(con, "eia_prices", values)
+
+
+def upsert_rates(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
+    """Insert interest rate values, replacing any existing row with the same (series_id, date)."""
+    return _upsert_values(con, "rates", values)
 
 
 def last_date(con: duckdb.DuckDBPyConnection, instrument_id: str, table: str = "prices"):

@@ -65,7 +65,7 @@ def download(file: str, folder: Path) -> Path:
     """Download one EIA Excel file into `folder` (kept as the raw copy of what was loaded)."""
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / Path(file).name
-    request = urllib.request.Request(BASE_URL + file, headers={"User-Agent": USER_AGENT})
+    request = urllib.request.Request(BASE_URL + file, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
     with urllib.request.urlopen(request, timeout=120) as response:
         target.write_bytes(response.read())
     return target
