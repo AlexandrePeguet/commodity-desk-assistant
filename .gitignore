@@ -29,3 +29,6 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Personal learning notes in French (concept notebook, not part of the public project)
+notes/

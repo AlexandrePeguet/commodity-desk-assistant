@@ -1,0 +1,163 @@
+"""DuckDB storage for daily market prices.
+
+Tables: `prices` (continuous front month series, one row per instrument and date), `futures_prices`
+(every contract month), `eia_prices` (EIA spot and contract 1 to 4 series). Writes are idempotent:
+loading the same day twice replaces the row instead of duplicating it, so the daily jobs can safely
+re-download the last few days.
+"""
+
+from datetime import date
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+from commodity_desk.instruments import INSTRUMENTS
+from commodity_desk.sources.eia import EIA_SERIES
+
+DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market.duckdb"
+
+PRICE_COLUMNS = ["instrument", "date", "open", "high", "low", "close", "volume", "source", "ingested_at"]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS instruments (
+    id           VARCHAR PRIMARY KEY,
+    name         VARCHAR NOT NULL,
+    yahoo_ticker VARCHAR,
+    unit         VARCHAR NOT NULL,
+    category     VARCHAR NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prices (
+    instrument  VARCHAR   NOT NULL,
+    date        DATE      NOT NULL,
+    open        DOUBLE,
+    high        DOUBLE,
+    low         DOUBLE,
+    close       DOUBLE,
+    volume      DOUBLE,
+    source      VARCHAR   NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (instrument, date)
+);
+
+-- Every listed contract month, every day: one row per (instrument, contract_month, date).
+-- The forward curve of a given day is all rows of that date, ordered by contract_month.
+CREATE TABLE IF NOT EXISTS futures_prices (
+    instrument     VARCHAR   NOT NULL,
+    contract_month DATE      NOT NULL,  -- first day of the delivery month: BZG27 -> 2027-02-01
+    date           DATE      NOT NULL,
+    open           DOUBLE,
+    high           DOUBLE,
+    low            DOUBLE,
+    close          DOUBLE,
+    volume         DOUBLE,
+    source         VARCHAR   NOT NULL,
+    ingested_at    TIMESTAMP NOT NULL,
+    PRIMARY KEY (instrument, contract_month, date)
+);
+
+-- EIA series: what each source key is (spot or contract N of a market), then its daily values.
+CREATE TABLE IF NOT EXISTS eia_series (
+    id       VARCHAR PRIMARY KEY,
+    market   VARCHAR NOT NULL,
+    kind     VARCHAR NOT NULL,  -- 'spot' or 'future'
+    contract INTEGER,           -- 1 = nearest delivery month, up to 4; NULL for spot
+    unit     VARCHAR NOT NULL,
+    name     VARCHAR NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS eia_prices (
+    series_id   VARCHAR   NOT NULL,
+    date        DATE      NOT NULL,
+    value       DOUBLE    NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (series_id, date)
+);
+"""
+
+FUTURES_COLUMNS = [
+    "instrument", "contract_month", "date", "open", "high", "low", "close", "volume", "source", "ingested_at",
+]
+
+
+def connect(path: Path | str = DEFAULT_DB_PATH) -> duckdb.DuckDBPyConnection:
+    """Open (or create) the database and make sure the tables exist."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(str(path))
+    con.execute(SCHEMA)
+    return con
+
+
+def sync_instruments(con: duckdb.DuckDBPyConnection) -> None:
+    """Copy the instrument list from the code into the database, so SQL queries can join on units."""
+    rows = [(i.id, i.name, i.yahoo_ticker, i.unit, i.category) for i in INSTRUMENTS]
+    con.executemany("INSERT OR REPLACE INTO instruments VALUES (?, ?, ?, ?, ?)", rows)
+
+
+def upsert_prices(con: duckdb.DuckDBPyConnection, prices: pd.DataFrame) -> int:
+    """Insert price rows, replacing any existing row with the same (instrument, date). Returns the row count."""
+    if prices.empty:
+        return 0
+    new_prices = prices[PRICE_COLUMNS]
+    con.register("new_prices", new_prices)
+    try:
+        con.execute(f"INSERT OR REPLACE INTO prices SELECT {', '.join(PRICE_COLUMNS)} FROM new_prices")
+    finally:
+        con.unregister("new_prices")
+    return len(new_prices)
+
+
+def upsert_futures(con: duckdb.DuckDBPyConnection, futures: pd.DataFrame) -> int:
+    """Same as upsert_prices for individual contracts, keyed on (instrument, contract_month, date)."""
+    if futures.empty:
+        return 0
+    new_futures = futures[FUTURES_COLUMNS]
+    con.register("new_futures", new_futures)
+    try:
+        con.execute(f"INSERT OR REPLACE INTO futures_prices SELECT {', '.join(FUTURES_COLUMNS)} FROM new_futures")
+    finally:
+        con.unregister("new_futures")
+    return len(new_futures)
+
+
+def sync_eia_series(con: duckdb.DuckDBPyConnection) -> None:
+    """Copy the EIA series catalog from the code into the database."""
+    rows = [(s.id, s.market, s.kind, s.contract, s.unit, s.name) for s in EIA_SERIES]
+    con.executemany("INSERT OR REPLACE INTO eia_series VALUES (?, ?, ?, ?, ?, ?)", rows)
+
+
+def upsert_eia(con: duckdb.DuckDBPyConnection, values: pd.DataFrame) -> int:
+    """Insert EIA values, replacing any existing row with the same (series_id, date). Returns the row count."""
+    if values.empty:
+        return 0
+    new_values = values[["series_id", "date", "value"]].assign(
+        ingested_at=pd.Timestamp.now(tz="UTC").tz_localize(None)
+    )
+    con.register("new_values", new_values)
+    try:
+        con.execute("INSERT OR REPLACE INTO eia_prices SELECT series_id, date, value, ingested_at FROM new_values")
+    finally:
+        con.unregister("new_values")
+    return len(new_values)
+
+
+def last_date(con: duckdb.DuckDBPyConnection, instrument_id: str, table: str = "prices"):
+    """Most recent date stored for an instrument in `prices` or `futures_prices`, or None if there is none."""
+    if table not in ("prices", "futures_prices"):
+        raise ValueError(f"unknown table {table!r}")
+    return con.execute(f"SELECT max(date) FROM {table} WHERE instrument = ?", [instrument_id]).fetchall()[0][0]
+
+
+def forward_curve(con: duckdb.DuckDBPyConnection, instrument_id: str, on: date | None = None) -> pd.DataFrame:
+    """Forward curve of one instrument on a given day (default: the latest stored day)."""
+    if on is None:
+        on = last_date(con, instrument_id, table="futures_prices")
+    return con.execute(
+        """
+        SELECT contract_month, close, volume FROM futures_prices
+        WHERE instrument = ? AND date = ? ORDER BY contract_month
+        """,
+        [instrument_id, on],
+    ).df()

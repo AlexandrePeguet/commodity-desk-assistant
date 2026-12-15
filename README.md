@@ -7,12 +7,12 @@ Work in progress. A small, personal project that reproduces part of the daily wo
 | # | Module | Content | Status |
 |---|--------|---------|--------|
 | 0 | Setup | Python environment, repository structure, first Brent price download | Done |
-| 1 | Data pipeline | Daily collection of energy, metals, FX and rates prices from free public sources (yfinance, EIA, ENTSO-E, CFTC COT, ECB, FRED), SQL storage, data quality checks, scheduling with GitHub Actions | Planned |
+| 1 | Data pipeline | Daily collection of energy, metals, FX and rates prices from free public sources (yfinance, EIA, ENTSO-E, CFTC COT, ECB, FRED), SQL storage, data quality checks, scheduling with GitHub Actions | In progress |
 | 2 | Market analytics | Forward curve (contango, backwardation), historical and implied volatility, gas and power seasonality, correlations, speculative positioning | Planned |
 | 3 | Corporate hedging simulator | Airline (jet fuel), brewer (aluminium), industrial (gas). Compares no hedge, forward, swap, call and collar. Black 76 pricing, Monte Carlo of the hedged result, VaR, pytest checks against reference values | Planned |
 | 4 | AI automation | LLM agent with tool calls that writes a one page weekly market note in PDF, RAG with citations, evaluation that checks every quoted figure against the database | Planned |
 
-Only module 0 works today. This README will describe each module as it is finished, together with its limits.
+Module 0 works and module 1 is partly done (see below). This README describes each part once it works, together with its limits.
 
 ## Setup
 
@@ -22,7 +22,31 @@ Requires [uv](https://docs.astral.sh/uv/) (it also installs the Python version p
 uv sync
 uv run pytest
 uv run python scripts/fetch_brent.py
+
+uv run python scripts/update_prices.py   # front month prices since 2015, then the last few days
+uv run python scripts/update_curves.py   # every listed contract month (forward curves)
+uv run python scripts/update_eia.py      # EIA spot prices and the contract 1 to 4 archive
+uv run python scripts/check_quality.py   # flags suspicious rows, never deletes them
 ```
+
+The database is a local DuckDB file, `data/market.duckdb`, created on the first run and not committed.
+
+## Module 1 so far
+
+What works:
+
+- **Front month prices** (`prices` table): daily OHLCV since 2015 for Brent, WTI, heating oil, Henry Hub, TTF, aluminium, copper, gold and EUR/USD, from Yahoo Finance. Reloading is idempotent and each run re-downloads the last 7 days so that intraday values are replaced by final ones.
+- **Forward curves** (`futures_prices` table): every contract month Yahoo lists for Brent, WTI, heating oil, Henry Hub, aluminium, copper and gold, one row per contract and day.
+- **EIA series** (`eia_prices` table): spot prices for WTI, Brent, heating oil, U.S. Gulf Coast jet fuel and Henry Hub (still published weekly), and the NYMEX contract 1 to 4 archive for WTI, heating oil and Henry Hub (1980s to 5 April 2024).
+- **Quality checks**: OHLC consistency, non-positive prices, and abnormal moves measured as returns divided by the previous day's EWMA volatility (RiskMetrics, lambda 0.94, robust cap), with a next-day reversal hint.
+- Tests with pytest, no network needed.
+
+Limits, stated plainly:
+
+- Yahoo drops expired contracts. Curve history loaded before the first daily run only contains contracts still listed today (survivorship bias): complete curves start on the first collection day, and only exist for days the script actually ran.
+- Yahoo's continuous series switch contracts on dates Yahoo chooses, which creates artificial jumps. On 2015 to April 2024 the WTI, heating oil and Henry Hub series match the EIA contract 1 every day, so for those markets the roll happens at expiry; Brent was seen switching before expiry.
+- Yahoo lists no individual TTF contracts, so there is no TTF curve.
+- Not done yet: interest rates (FRED, ECB), CFTC positioning, ENTSO-E power prices, automatic scheduling.
 
 To add API keys later, copy `.env.example` to `.env` and fill it in. `.env` is ignored by git.
 
@@ -39,4 +63,7 @@ tests/            pytest tests
 
 ## Data sources
 
-Brent prices come from Yahoo Finance through the `yfinance` library (ticker `BZ=F`, the front month NYMEX Brent last day financial future, which settles on the ICE Brent price). This is an unofficial source suitable for learning, not for production use.
+- **Yahoo Finance**, through the unofficial `yfinance` library: front month series (for example `BZ=F`, the NYMEX Brent last day financial future, which settles on the ICE Brent price) and individual contracts (for example `BZG27.NYM`). Suitable for learning, not for production use.
+- **U.S. Energy Information Administration (EIA)**: public Excel files of spot and futures prices, no API key needed.
+
+Downloaded data stays on the local machine: the repository contains code only, no market data.
