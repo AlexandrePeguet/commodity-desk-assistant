@@ -1,0 +1,31 @@
+# Secrets: never commit real API keys
+.env
+
+# Local assistant instructions (personal, kept out of the public repository)
+CLAUDE.md
+
+# Virtual environment (rebuilt with `uv sync`)
+.venv/
+
+# Data files: raw downloads and generated outputs are rebuilt by the pipeline
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+*.duckdb
+*.sqlite
+*.db
+
+# Python build and cache files
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
