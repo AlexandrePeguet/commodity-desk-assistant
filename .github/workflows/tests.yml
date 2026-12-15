@@ -1,0 +1,27 @@
+# Continuous integration: run the test suite on every push and pull request.
+# The tests need no network and no API key.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: this job only reads the code.
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # --locked: fail if uv.lock is out of date instead of silently resolving new versions.
+      - run: uv sync --locked
+
+      - run: uv run pytest
