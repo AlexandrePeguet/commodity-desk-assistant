@@ -31,3 +31,16 @@ def black76_price(F: float, K: float, T: float, r: float, sigma: float, kind: st
     if kind == "call":
         return discount * (F * N(d1) - K * N(d2))
     return discount * (K * N(-d2) - F * N(-d1))
+
+
+def black_scholes_price(
+    S: float, K: float, T: float, r: float, sigma: float, q: float = 0.0, kind: str = "call"
+) -> float:
+    """Price of a European option on a spot underlying that pays a continuous yield q.
+
+    q = 0: stock without dividend (Black-Scholes); q = dividend yield: stock or index (Merton);
+    q = foreign interest rate: currency (Garman-Kohlhagen). A commodity spot does not fit here,
+    because its convenience yield is not observable: price the option on its future instead.
+    """
+    F = S * exp((r - q) * T)  # forward price: carry at r, minus what holding the asset pays
+    return black76_price(F, K, T, r, sigma, kind)

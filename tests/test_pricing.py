@@ -1,11 +1,11 @@
-"""Black 76 pricing, checked three independent ways: a textbook value, put-call parity, Monte Carlo."""
+"""Option pricing, checked three independent ways: textbook values, put-call parity, Monte Carlo."""
 
 from math import exp, sqrt
 
 import numpy as np
 import pytest
 
-from commodity_desk.pricing import black76_price
+from commodity_desk.pricing import black76_price, black_scholes_price
 
 
 def test_textbook_value():
@@ -43,6 +43,28 @@ def test_monte_carlo_agrees():
 def test_black_scholes_is_a_special_case():
     # Exercise 7 of the notes: a stock at 100 has forward price 100 e^{rT}; Black-Scholes gives 13.75.
     assert black76_price(100 * exp(0.04), 100, 1, 0.04, 0.30) == pytest.approx(13.7533, abs=1e-4)
+    assert black_scholes_price(100, 100, 1, 0.04, 0.30) == pytest.approx(13.7533, abs=1e-4)
+    assert black_scholes_price(100, 100, 1, 0.04, 0.30, kind="put") == pytest.approx(9.8322, abs=1e-4)
+
+
+def test_dividend_lowers_the_call_and_raises_the_put():
+    # Exercise 13 of the notes: the same stock paying a 3 % dividend yield.
+    assert black_scholes_price(100, 100, 1, 0.04, 0.30, q=0.03) == pytest.approx(12.0027, abs=1e-4)
+    assert black_scholes_price(100, 100, 1, 0.04, 0.30, q=0.03, kind="put") == pytest.approx(11.0371, abs=1e-4)
+
+
+def test_textbook_index_option():
+    # Hull: two-month call on an index at 930, strike 900, r = 8 %, dividend yield 3 %, sigma = 20 %: 51.83.
+    assert black_scholes_price(930, 900, 2 / 12, 0.08, 0.20, q=0.03) == pytest.approx(51.83, abs=0.01)
+
+
+@pytest.mark.parametrize("q", [0.0, 0.03, 0.11])
+def test_spot_put_call_parity(q):
+    # C - P = S e^{-qT} - K e^{-rT}; with q a foreign rate this is the currency case (Garman-Kohlhagen).
+    S, K, T, r, sigma = 1.60, 1.55, 4 / 12, 0.08, 0.15
+    call = black_scholes_price(S, K, T, r, sigma, q)
+    put = black_scholes_price(S, K, T, r, sigma, q, "put")
+    assert call - put == pytest.approx(S * exp(-q * T) - K * exp(-r * T), abs=1e-12)
 
 
 def test_expiry_day_gives_the_intrinsic_value():
